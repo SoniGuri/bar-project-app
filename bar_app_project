@@ -1,0 +1,894 @@
+package com.example.demo2;
+
+import javafx.application.Application;
+import javafx.beans.property.*;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.Scene;
+import javafx.scene.control.*;
+import javafx.scene.control.cell.PropertyValueFactory;
+import javafx.scene.layout.*;
+import javafx.stage.Stage;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.stream.Collectors;
+
+public class MainFX extends Application {
+
+    private final File productsFile = new File("produktet.csv");
+    private final File invoicesFile = new File("faturat.csv");
+
+    
+    private final File turnoversFile = new File("xhirot.csv");
+private final ObservableList<Product> products = FXCollections.observableArrayList();
+    private final ObservableList<Invoice> pastInvoices = FXCollections.observableArrayList();
+
+    private final List<Integer> tableNumbers = new ArrayList<>();
+    private final Map<Integer, ObservableList<OrderLine>> openOrders = new HashMap<>();
+    private final IntegerProperty selectedTable = new SimpleIntegerProperty(-1);
+
+    private final Label status = new Label();
+    private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    private final StackPane centerStack = new StackPane();
+    private Control ordersView;
+    private Pane adminProductsView;
+    private Pane adminInvoicesView;
+
+    private Pane adminTurnoverView;
+    private Pane adminRecentTablesView;
+
+    private Label lblTurnoverTotal;
+    private ListView<String> lvRecentTables;
+
+    private GridPane tablesGrid;
+    private TableView<OrderLine> tblCurrentOrder;
+    private TableView<Product> tblProductsForOrder;
+    private TextField tfQty;
+    private Label lblSelectedTable;
+    private Label lblTableState;
+    private Label lblTotal;
+
+    @Override
+    public void start(Stage stage) {
+        for (int i = 1; i <= 12; i++) {
+            tableNumbers.add(i);
+            openOrders.put(i, FXCollections.observableArrayList());
+        }
+
+        try { loadProducts(); } catch (Exception ignored) {}
+        try { loadInvoices(); } catch (Exception ignored) {}
+
+        ordersView = buildOrdersView();
+        adminProductsView = buildAdminProductsView();
+        adminInvoicesView = buildAdminInvoicesView();
+
+        adminTurnoverView = buildAdminTurnoverView();
+        adminRecentTablesView = buildAdminRecentTablesView();
+
+        centerStack.getChildren().addAll(ordersView, adminProductsView, adminInvoicesView, adminTurnoverView, adminRecentTablesView);
+
+        ToggleButton btnPorosite = new ToggleButton("Porositë");
+        btnPorosite.setSelected(true);
+        ToggleGroup topGroup = new ToggleGroup();
+        btnPorosite.setToggleGroup(topGroup);
+
+        HBox topBar = new HBox(10, btnPorosite);
+        topBar.setPadding(new Insets(10));
+        topBar.setAlignment(Pos.CENTER_LEFT);
+
+        ToggleButton btnAdminProducts = new ToggleButton("Admin: Produkte");
+        ToggleButton btnAdminInvoices = new ToggleButton("Admin: Fatura të kaluara");
+
+
+        ToggleButton btnAdminTurnover = new ToggleButton("Admin: Xhiro Totale");
+        ToggleButton btnAdminRecentTables = new ToggleButton("Admin: Tavolinat e fundit");
+
+        btnAdminProducts.setToggleGroup(topGroup);
+        btnAdminInvoices.setToggleGroup(topGroup);
+
+        btnAdminTurnover.setToggleGroup(topGroup);
+        btnAdminRecentTables.setToggleGroup(topGroup);
+
+        VBox leftAdmin = new VBox(10,
+                new Label("Admin"),
+                btnAdminProducts,
+                btnAdminInvoices,
+                btnAdminTurnover,
+                btnAdminRecentTables
+        );
+        leftAdmin.setPadding(new Insets(10));
+        leftAdmin.setPrefWidth(190);
+
+        showView("orders");
+
+        btnPorosite.setOnAction(e -> showView("orders"));
+        btnAdminProducts.setOnAction(e -> showView("admin_products"));
+        btnAdminInvoices.setOnAction(e -> {
+            refreshPastInvoicesTable();
+            showView("admin_invoices");
+        });
+
+        btnAdminTurnover.setOnAction(e -> {
+            refreshTurnover();
+            showView("admin_turnover");
+        });
+
+        btnAdminRecentTables.setOnAction(e -> {
+            refreshRecentTables();
+            showView("admin_recent_tables");
+        });
+
+        BorderPane root = new BorderPane();
+        root.setTop(topBar);
+        root.setLeft(leftAdmin);
+        root.setCenter(centerStack);
+
+        status.setPadding(new Insets(10));
+        root.setBottom(status);
+
+        status.setText("Gati. Shko te Porositë dhe zgjidh një tavolinë.");
+
+        stage.setTitle("Lokali POS - Tavolina, Produkte, Fatura");
+        stage.setScene(new Scene(root, 1200, 700));
+        stage.show();
+    }
+
+    private void showView(String which) {
+        ordersView.setVisible(false);
+        adminProductsView.setVisible(false);
+        adminInvoicesView.setVisible(false);
+        adminTurnoverView.setVisible(false);
+        adminRecentTablesView.setVisible(false);
+
+        switch (which) {
+            case "orders" -> ordersView.setVisible(true);
+            case "admin_products" -> adminProductsView.setVisible(true);
+            case "admin_invoices" -> adminInvoicesView.setVisible(true);
+            case "admin_turnover" -> adminTurnoverView.setVisible(true);
+            case "admin_recent_tables" -> adminRecentTablesView.setVisible(true);
+        }
+    }
+
+    // =========================================================
+    //                    VIEW: POROSITE
+    // =========================================================
+    private SplitPane buildOrdersView() {
+        tablesGrid = new GridPane();
+        tablesGrid.setHgap(10);
+        tablesGrid.setVgap(10);
+        tablesGrid.setPadding(new Insets(10));
+
+        rebuildTablesGrid();
+
+        ScrollPane tablesScroll = new ScrollPane(tablesGrid);
+        tablesScroll.setFitToWidth(true);
+        tablesScroll.setPrefWidth(360);
+
+        VBox left = new VBox(10, new Label("Tavolinat"), tablesScroll);
+        left.setPadding(new Insets(10));
+        left.setPrefWidth(380);
+
+        tblProductsForOrder = new TableView<>(products);
+        tblProductsForOrder.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<Product, String> pName = new TableColumn<>("Produkti");
+        pName.setCellValueFactory(new PropertyValueFactory<>("name"));
+
+        TableColumn<Product, Double> pPrice = new TableColumn<>("Çmimi");
+        pPrice.setCellValueFactory(new PropertyValueFactory<>("price"));
+
+        tblProductsForOrder.getColumns().addAll(pName, pPrice);
+
+        tfQty = new TextField("1");
+        tfQty.setPrefWidth(90);
+
+        Button btnAdd = new Button("Shto në tavolinë");
+        btnAdd.setOnAction(e -> addSelectedProductToTable());
+
+        HBox addBox = new HBox(10, new Label("Sasia:"), tfQty, btnAdd);
+        addBox.setAlignment(Pos.CENTER_LEFT);
+
+        VBox middle = new VBox(10, new Label("Produktet"), tblProductsForOrder, addBox);
+        middle.setPadding(new Insets(10));
+        VBox.setVgrow(tblProductsForOrder, Priority.ALWAYS);
+
+        tblCurrentOrder = new TableView<>();
+        tblCurrentOrder.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<OrderLine, String> cProd = new TableColumn<>("Produkti");
+        cProd.setCellValueFactory(new PropertyValueFactory<>("productName"));
+
+        TableColumn<OrderLine, Integer> cQty = new TableColumn<>("Sasi");
+        cQty.setCellValueFactory(new PropertyValueFactory<>("qty"));
+
+        TableColumn<OrderLine, Double> cUnit = new TableColumn<>("Çmim/Nj.");
+        cUnit.setCellValueFactory(new PropertyValueFactory<>("unitPrice"));
+
+        TableColumn<OrderLine, Double> cTot = new TableColumn<>("Totali");
+        cTot.setCellValueFactory(new PropertyValueFactory<>("lineTotal"));
+
+        tblCurrentOrder.getColumns().addAll(cProd, cQty, cUnit, cTot);
+
+        lblSelectedTable = new Label("Tavolina: (zgjidh)");
+        lblTableState = new Label("Status: -");
+        lblTotal = new Label("Totali: 0.00");
+
+        Button btnRemoveLine = new Button("Hiq rreshtin");
+        btnRemoveLine.setOnAction(e -> {
+            int t = selectedTable.get();
+            if (t <= 0) { status.setText("Zgjidh tavolinë."); return; }
+            OrderLine sel = tblCurrentOrder.getSelectionModel().getSelectedItem();
+            if (sel == null) { status.setText("Zgjidh rresht për ta hequr."); return; }
+            openOrders.get(t).remove(sel);
+            updateOrderSide(t);
+            rebuildTablesGrid();
+        });
+
+        Button btnCloseTable = new Button("Mbyll tavolinën (Finalizo faturë)");
+        btnCloseTable.setOnAction(e -> closeTableFinalizeInvoice());
+
+        HBox actionRow = new HBox(10, btnRemoveLine, btnCloseTable);
+        actionRow.setAlignment(Pos.CENTER_LEFT);
+
+        VBox right = new VBox(10, new Label("Porosia e tavolinës"), lblSelectedTable, lblTableState, tblCurrentOrder, lblTotal, actionRow);
+        right.setPadding(new Insets(10));
+        VBox.setVgrow(tblCurrentOrder, Priority.ALWAYS);
+
+        SplitPane split = new SplitPane(left, middle, right);
+    
+        selectedTable.addListener((obs, oldV, newV) -> {
+            int t = newV.intValue();
+            if (t > 0) updateOrderSide(t);
+        });
+
+        return split;
+    }
+
+    private void rebuildTablesGrid() {
+        tablesGrid.getChildren().clear();
+
+        int cols = 3; 
+        int r = 0, c = 0;
+
+        for (int t : tableNumbers) {
+            Button b = new Button();
+            b.setPrefWidth(105);
+            b.setPrefHeight(60);
+
+            boolean hasOrder = !openOrders.get(t).isEmpty();
+            String title = "Tav. " + t + (hasOrder ? " (Hapur)" : "");
+            b.setText(title);
+
+            b.setOnAction(e -> {
+                selectedTable.set(t);
+                status.setText("U zgjodh Tavolina " + t + ". Produktet e saj shfaqen djathtas.");
+            });
+
+            if (hasOrder) {
+                b.setStyle("-fx-font-weight: bold;");
+            } else {
+                b.setStyle("");
+            }
+
+            tablesGrid.add(b, c, r);
+
+            c++;
+            if (c == cols) { c = 0; r++; }
+        }
+    }
+
+    private void updateOrderSide(int tableNo) {
+        ObservableList<OrderLine> lines = openOrders.get(tableNo);
+        tblCurrentOrder.setItems(lines);
+
+        lblSelectedTable.setText("Tavolina: " + tableNo);
+        lblTableState.setText(lines.isEmpty() ? "Status: Mbyllur (pa porosi)" : "Status: Hapur");
+        lblTotal.setText("Totali: " + format2(lines.stream().mapToDouble(OrderLine::getLineTotal).sum()));
+    }
+
+    private void addSelectedProductToTable() {
+        int t = selectedTable.get();
+        if (t <= 0) {
+            status.setText("Zgjidh një tavolinë nga lista majtas.");
+            return;
+        }
+
+        Product p = tblProductsForOrder.getSelectionModel().getSelectedItem();
+        if (p == null) {
+            status.setText("Zgjidh një produkt.");
+            return;
+        }
+
+        int qty;
+        try {
+            qty = Integer.parseInt(tfQty.getText().trim());
+            if (qty <= 0) throw new NumberFormatException();
+        } catch (NumberFormatException ex) {
+            status.setText("Sasia duhet të jetë numër pozitiv (p.sh. 1,2,3).");
+            return;
+        }
+
+        ObservableList<OrderLine> lines = openOrders.get(t);
+
+        OrderLine existing = lines.stream()
+                .filter(l -> l.getProductName().equalsIgnoreCase(p.getName()))
+                .findFirst().orElse(null);
+
+        if (existing != null) {
+            existing.setQty(existing.getQty() + qty);
+            existing.recalc();
+            tblCurrentOrder.refresh();
+        } else {
+            lines.add(new OrderLine(p.getName(), qty, p.getPrice()));
+        }
+
+        updateOrderSide(t);
+        rebuildTablesGrid();
+        status.setText("U shtua në Tavolina " + t + ": " + p.getName() + " x" + qty + " (tavolina mbetet e hapur).");
+    }
+
+    private void closeTableFinalizeInvoice() {
+        int t = selectedTable.get();
+        if (t <= 0) { status.setText("Zgjidh një tavolinë."); return; }
+
+        ObservableList<OrderLine> lines = openOrders.get(t);
+        if (lines.isEmpty()) {
+            status.setText("Tavolina " + t + " s’ka porosi për të mbyllur.");
+            return;
+        }
+
+        String invoiceId = generateInvoiceId(t);
+        LocalDateTime createdAt = LocalDateTime.now();
+
+        List<OrderLine> copy = lines.stream()
+                .map(l -> new OrderLine(l.getProductName(), l.getQty(), l.getUnitPrice()))
+                .collect(Collectors.toList());
+
+        double total = copy.stream().mapToDouble(OrderLine::getLineTotal).sum();
+
+        Invoice inv = new Invoice(invoiceId, "Tavolina " + t, createdAt, copy, total);
+
+        try {
+            saveInvoiceToFile(inv);     
+            pastInvoices.add(0, inv);   
+        } catch (IOException ex) {
+            status.setText("Gabim në ruajtjen e faturës: " + ex.getMessage());
+            return;
+        }
+
+        lines.clear();
+        updateOrderSide(t);
+        rebuildTablesGrid();
+
+        status.setText("U mbyll Tavolina " + t + ". Fatura u ruajt: " + invoiceId + " (Totali: " + format2(total) + ")");
+    }
+
+    private String generateInvoiceId(int tableNo) {
+        String ts = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+        return String.format("T%02d-%s", tableNo, ts);
+    }
+
+    // =========================================================
+    //                    VIEW: ADMIN PRODUKTET
+    // =========================================================
+    private Pane buildAdminProductsView() {
+        TableView<Product> table = new TableView<>(products);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<Product, String> cName = new TableColumn<>("Produkti");
+        cName.setCellValueFactory(new PropertyValueFactory<>("name"));
+
+        TableColumn<Product, Double> cPrice = new TableColumn<>("Çmimi");
+        cPrice.setCellValueFactory(new PropertyValueFactory<>("price"));
+
+        table.getColumns().addAll(cName, cPrice);
+
+        TextField tfName = new TextField();
+        tfName.setPromptText("Emri i produktit");
+
+        TextField tfPrice = new TextField();
+        tfPrice.setPromptText("Çmimi (p.sh. 1.50)");
+
+        Button btnAdd = new Button("Shto");
+        Button btnDelete = new Button("Fshi");
+        Button btnSave = new Button("Ruaj");
+        Button btnLoad = new Button("Ngarko");
+
+        btnAdd.setOnAction(e -> {
+            String name = tfName.getText().trim();
+            String priceTxt = tfPrice.getText().trim();
+            if (name.isEmpty() || priceTxt.isEmpty()) { status.setText("Plotëso emrin dhe çmimin."); return; }
+
+            double price;
+            try {
+                price = Double.parseDouble(priceTxt);
+                if (price < 0) throw new NumberFormatException();
+            } catch (NumberFormatException ex) {
+                status.setText("Çmimi duhet të jetë numër pozitiv (p.sh. 2.50).");
+                return;
+            }
+
+            products.add(new Product(name, price));
+            tfName.clear(); tfPrice.clear();
+            status.setText("Produkti u shtua.");
+        });
+
+        btnDelete.setOnAction(e -> {
+            Product sel = table.getSelectionModel().getSelectedItem();
+            if (sel == null) { status.setText("Zgjidh një produkt për ta fshirë."); return; }
+
+            // Nëse produkti është përdorur në porosi aktive, fshirja prapë lejohet,
+            // por porositë aktive s’ndryshohen automatikisht (mbeten me emrin/çmimin ekzistues te rreshti).
+            products.remove(sel);
+            status.setText("Produkti u fshi.");
+        });
+
+        btnSave.setOnAction(e -> {
+            try { saveProducts(); status.setText("Produktet u ruajtën te: " + productsFile.getAbsolutePath()); }
+            catch (IOException ex) { status.setText("Gabim ruajtje: " + ex.getMessage()); }
+        });
+
+        btnLoad.setOnAction(e -> {
+            try { loadProducts(); status.setText("Produktet u ngarkuan."); }
+            catch (IOException ex) { status.setText("Gabim ngarkimi: " + ex.getMessage()); }
+        });
+
+        HBox row1 = new HBox(10, tfName, tfPrice, btnAdd, btnDelete);
+        HBox row2 = new HBox(10, btnSave, btnLoad);
+
+        VBox root = new VBox(10,
+                new Label("Admin - Produkte"),
+                table,
+                row1,
+                row2
+        );
+        root.setPadding(new Insets(10));
+        VBox.setVgrow(table, Priority.ALWAYS);
+
+        return root;
+    }
+
+    // =========================================================
+    //                    VIEW: FATURAT E KALUARA
+    // =========================================================
+    private TableView<Invoice> tblPastInvoices;
+    private TableView<OrderLine> tblPastLines;
+
+    private Pane buildAdminInvoicesView() {
+        tblPastInvoices = new TableView<>(pastInvoices);
+        tblPastInvoices.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<Invoice, String> cId = new TableColumn<>("ID");
+        cId.setCellValueFactory(new PropertyValueFactory<>("id"));
+
+        TableColumn<Invoice, String> cTable = new TableColumn<>("Tavolina");
+        cTable.setCellValueFactory(new PropertyValueFactory<>("tableName"));
+
+        TableColumn<Invoice, String> cTime = new TableColumn<>("Koha");
+        cTime.setCellValueFactory(cell -> new SimpleStringProperty(cell.getValue().getCreatedAt().format(TS)));
+
+        TableColumn<Invoice, Double> cTotal = new TableColumn<>("Totali");
+        cTotal.setCellValueFactory(new PropertyValueFactory<>("total"));
+
+        tblPastInvoices.getColumns().addAll(cId, cTable, cTime, cTotal);
+
+        tblPastLines = new TableView<>();
+        tblPastLines.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<OrderLine, String> lProd = new TableColumn<>("Produkti");
+        lProd.setCellValueFactory(new PropertyValueFactory<>("productName"));
+
+        TableColumn<OrderLine, Integer> lQty = new TableColumn<>("Sasi");
+        lQty.setCellValueFactory(new PropertyValueFactory<>("qty"));
+
+        TableColumn<OrderLine, Double> lUnit = new TableColumn<>("Çmim/Nj.");
+        lUnit.setCellValueFactory(new PropertyValueFactory<>("unitPrice"));
+
+        TableColumn<OrderLine, Double> lTot = new TableColumn<>("Totali");
+        lTot.setCellValueFactory(new PropertyValueFactory<>("lineTotal"));
+
+        tblPastLines.getColumns().addAll(lProd, lQty, lUnit, lTot);
+
+        Button btnReload = new Button("Ngarko nga file");
+        btnReload.setOnAction(e -> {
+            try {
+                loadInvoices();
+                refreshTurnover();
+                refreshRecentTables();
+                status.setText("Faturat u rifreskuan nga file.");
+            } catch (IOException ex) {
+                status.setText("Gabim: " + ex.getMessage());
+            }
+        });
+
+        Button btnShowPath = new Button("Ku ruhen?");
+        btnShowPath.setOnAction(e -> status.setText("Faturat ruhen te: " + invoicesFile.getAbsolutePath()));
+
+        tblPastInvoices.getSelectionModel().selectedItemProperty().addListener((obs, old, inv) -> {
+            if (inv == null) {
+                tblPastLines.setItems(FXCollections.observableArrayList());
+            } else {
+                tblPastLines.setItems(FXCollections.observableArrayList(inv.getLines()));
+            }
+        });
+
+        SplitPane split = new SplitPane(tblPastInvoices, tblPastLines);
+        split.setDividerPositions(0.55);
+
+        VBox root = new VBox(10,
+                new Label("Admin - Fatura të kaluara (vetëm finale)"),
+                split,
+                new HBox(10, btnReload, btnShowPath)
+        );
+        root.setPadding(new Insets(10));
+        VBox.setVgrow(split, Priority.ALWAYS);
+
+        return root;
+    }
+
+    private void refreshPastInvoicesTable() {
+        if (tblPastInvoices != null) tblPastInvoices.refresh();
+    }
+
+    // =========================================================
+    //                 VIEW: XHIRO TOTALE
+    // =========================================================
+    private Pane buildAdminTurnoverView() {
+        lblTurnoverTotal = new Label("Xhiro totale: 0.00");
+
+        Button btnRefresh = new Button("Rifresko");
+        btnRefresh.setOnAction(e -> refreshTurnover());
+
+        
+
+        Button btnCloseTurnover = new Button("Mbyll Xhiron");
+        btnCloseTurnover.setOnAction(e -> closeTurnover());
+VBox root = new VBox(10,
+                new Label("Admin - Xhiro Totale (nga faturat e mbyllura)"),
+                lblTurnoverTotal,
+                btnRefresh,
+                btnCloseTurnover
+        );
+        root.setPadding(new Insets(10));
+
+        refreshTurnover();
+        return root;
+    }
+
+    private void refreshTurnover() {
+        double sum = pastInvoices.stream().mapToDouble(Invoice::getTotal).sum();
+        if (lblTurnoverTotal != null) {
+            lblTurnoverTotal.setText("Xhiro totale: " + format2(sum));
+        }
+    }
+
+    
+
+    private void closeTurnover() {
+        double sum = pastInvoices.stream().mapToDouble(Invoice::getTotal).sum();
+        if (sum == 0) {
+            status.setText("Nuk ka xhiro për t’u mbyllur.");
+            return;
+        }
+
+        boolean exists = turnoversFile.exists();
+
+        try (BufferedWriter bw = new BufferedWriter(
+                new OutputStreamWriter(new FileOutputStream(turnoversFile, true), StandardCharsets.UTF_8))) {
+
+            if (!exists) {
+                bw.write("closed_at,total");
+                bw.newLine();
+            }
+
+            bw.write(LocalDateTime.now().format(TS) + "," + sum);
+            bw.newLine();
+
+        } catch (IOException ex) {
+            status.setText("Gabim në mbylljen e xhiros: " + ex.getMessage());
+            return;
+        }
+
+        pastInvoices.clear();   // nis xhiron nga 0 pas mbylljes
+        refreshTurnover();
+        refreshRecentTables();
+        if (tblPastInvoices != null) tblPastInvoices.refresh();
+        if (tblPastLines != null) tblPastLines.setItems(FXCollections.observableArrayList());
+
+        status.setText("Xhiro u mbyll me sukses. Totali: " + format2(sum) + " (u ruajt te: " + turnoversFile.getAbsolutePath() + ")");
+    }
+// =========================================================
+    //          VIEW: TAVOLINAT ME POROSITE ME TE FUNDIT
+    // =========================================================
+    private Pane buildAdminRecentTablesView() {
+        lvRecentTables = new ListView<>();
+
+        Button btnRefresh = new Button("Rifresko");
+        btnRefresh.setOnAction(e -> refreshRecentTables());
+
+        VBox root = new VBox(10,
+                new Label("Admin - Tavolinat sipas porosisë më të fundit"),
+                new Label("Nga më e reja te më e vjetra (tavolina unike):"),
+                lvRecentTables,
+                btnRefresh
+        );
+        root.setPadding(new Insets(10));
+        VBox.setVgrow(lvRecentTables, Priority.ALWAYS);
+
+        refreshRecentTables();
+        return root;
+    }
+
+    private void refreshRecentTables() {
+        LinkedHashSet<String> uniq = new LinkedHashSet<>();
+        for (Invoice inv : pastInvoices) {
+            uniq.add(inv.getTableName());
+        }
+
+        List<String> items = new ArrayList<>();
+        int i = 1;
+        for (String tname : uniq) {
+            Invoice last = pastInvoices.stream()
+                    .filter(inv -> inv.getTableName().equals(tname))
+                    .findFirst()
+                    .orElse(null);
+
+            String ts = (last == null) ? "-" : last.getCreatedAt().format(TS);
+            items.add(String.format("%02d) %s  -  %s", i++, tname, ts));
+        }
+
+        if (lvRecentTables != null) {
+            lvRecentTables.setItems(FXCollections.observableArrayList(items));
+        }
+    }
+
+    // =========================================================
+    //                          IO
+    // =========================================================
+    private void saveProducts() throws IOException {
+        try (BufferedWriter bw = new BufferedWriter(
+                new OutputStreamWriter(new FileOutputStream(productsFile), StandardCharsets.UTF_8))) {
+            bw.write("name,price");
+            bw.newLine();
+            for (Product p : products) {
+                bw.write(csvEscape(p.getName()) + "," + p.getPrice());
+                bw.newLine();
+            }
+        }
+    }
+
+    private void loadProducts() throws IOException {
+        if (!productsFile.exists()) return;
+
+        ObservableList<Product> loaded = FXCollections.observableArrayList();
+
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(productsFile), StandardCharsets.UTF_8))) {
+            String line;
+            boolean first = true;
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty()) continue;
+                if (first && line.equalsIgnoreCase("name,price")) { first = false; continue; }
+                first = false;
+
+                List<String> cols = csvSplitN(line);
+                if (cols.size() < 2) continue;
+
+                String name = cols.get(0);
+                double price = Double.parseDouble(cols.get(1));
+                loaded.add(new Product(name, price));
+            }
+        }
+
+        products.setAll(loaded);
+        // rifresko tabelën e produkteve në porosi
+        if (tblProductsForOrder != null) tblProductsForOrder.refresh();
+    }
+
+    private void saveInvoiceToFile(Invoice inv) throws IOException {
+        boolean exists = invoicesFile.exists();
+
+        try (BufferedWriter bw = new BufferedWriter(
+                new OutputStreamWriter(new FileOutputStream(invoicesFile, true), StandardCharsets.UTF_8))) {
+
+            if (!exists) {
+                bw.write("invoice_id,table_name,created_at,product_name,qty,unit_price,line_total,invoice_total");
+                bw.newLine();
+            }
+
+            for (OrderLine l : inv.getLines()) {
+                bw.write(csvEscape(inv.getId()) + "," +
+                        csvEscape(inv.getTableName()) + "," +
+                        csvEscape(inv.getCreatedAt().format(TS)) + "," +
+                        csvEscape(l.getProductName()) + "," +
+                        l.getQty() + "," +
+                        l.getUnitPrice() + "," +
+                        l.getLineTotal() + "," +
+                        inv.getTotal());
+                bw.newLine();
+            }
+        }
+    }
+
+    private void loadInvoices() throws IOException {
+        pastInvoices.clear();
+        if (!invoicesFile.exists()) return;
+
+        Map<String, InvoiceBuilder> map = new LinkedHashMap<>();
+
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(invoicesFile), StandardCharsets.UTF_8))) {
+            String line;
+            boolean first = true;
+
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty()) continue;
+
+                if (first && line.toLowerCase().startsWith("invoice_id,")) { first = false; continue; }
+                first = false;
+
+                List<String> cols = csvSplitN(line);
+                if (cols.size() < 8) continue;
+
+                String invoiceId = cols.get(0);
+                String tableName = cols.get(1);
+                LocalDateTime createdAt = LocalDateTime.parse(cols.get(2), TS);
+                String productName = cols.get(3);
+                int qty = Integer.parseInt(cols.get(4));
+                double unitPrice = Double.parseDouble(cols.get(5));
+                double lineTotal = Double.parseDouble(cols.get(6));
+                double invoiceTotal = Double.parseDouble(cols.get(7));
+
+                InvoiceBuilder b = map.computeIfAbsent(invoiceId, k -> new InvoiceBuilder(invoiceId, tableName, createdAt));
+                OrderLine ol = new OrderLine(productName, qty, unitPrice);
+                ol.setLineTotal(lineTotal); 
+                b.lines.add(ol);
+                b.total = invoiceTotal;
+            }
+        }
+
+        List<Invoice> invs = map.values().stream()
+                .map(InvoiceBuilder::build)
+                .sorted(Comparator.comparing(Invoice::getCreatedAt).reversed())
+                .collect(Collectors.toList());
+
+        pastInvoices.setAll(invs);
+
+        if (tblPastInvoices != null) tblPastInvoices.refresh();
+        if (tblPastLines != null) tblPastLines.setItems(FXCollections.observableArrayList());
+    }
+
+    // =========================================================
+    //                      CSV Helpers
+    // =========================================================
+    private String csvEscape(String s) {
+        if (s == null) return "";
+        String t = s.replace("\"", "\"\"");
+        if (t.contains(",") || t.contains("\"") || t.contains("\n")) return "\"" + t + "\"";
+        return t;
+    }
+
+    private List<String> csvSplitN(String line) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inQ = false;
+
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+
+            if (inQ) {
+                if (ch == '"') {
+                    if (i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                        cur.append('"');
+                        i++;
+                    } else {
+                        inQ = false;
+                    }
+                } else cur.append(ch);
+            } else {
+                if (ch == '"') inQ = true;
+                else if (ch == ',') {
+                    out.add(cur.toString().trim());
+                    cur.setLength(0);
+                } else cur.append(ch);
+            }
+        }
+        out.add(cur.toString().trim());
+        return out;
+    }
+
+    private String format2(double v) {
+        return String.format(Locale.US, "%.2f", v);
+    }
+
+    // =========================================================
+    //                        Models
+    // =========================================================
+    public static class Product {
+        private final StringProperty name = new SimpleStringProperty();
+        private final DoubleProperty price = new SimpleDoubleProperty();
+
+        public Product(String name, double price) {
+            this.name.set(name);
+            this.price.set(price);
+        }
+
+        public String getName() { return name.get(); }
+        public double getPrice() { return price.get(); }
+    }
+
+    public static class OrderLine {
+        private final StringProperty productName = new SimpleStringProperty();
+        private final IntegerProperty qty = new SimpleIntegerProperty();
+        private final DoubleProperty unitPrice = new SimpleDoubleProperty();
+        private final DoubleProperty lineTotal = new SimpleDoubleProperty();
+
+        public OrderLine(String productName, int qty, double unitPrice) {
+            this.productName.set(productName);
+            this.qty.set(qty);
+            this.unitPrice.set(unitPrice);
+            recalc();
+        }
+
+        public void recalc() {
+            lineTotal.set(qty.get() * unitPrice.get());
+        }
+
+        public String getProductName() { return productName.get(); }
+        public int getQty() { return qty.get(); }
+        public void setQty(int v) { qty.set(v); }
+        public double getUnitPrice() { return unitPrice.get(); }
+        public double getLineTotal() { return lineTotal.get(); }
+        public void setLineTotal(double v) { lineTotal.set(v); }
+    }
+
+    public static class Invoice {
+        private final String id;
+        private final String tableName;
+        private final LocalDateTime createdAt;
+        private final List<OrderLine> lines;
+        private final double total;
+
+        public Invoice(String id, String tableName, LocalDateTime createdAt, List<OrderLine> lines, double total) {
+            this.id = id;
+            this.tableName = tableName;
+            this.createdAt = createdAt;
+            this.lines = lines;
+            this.total = total;
+        }
+
+        public String getId() { return id; }
+        public String getTableName() { return tableName; }
+        public LocalDateTime getCreatedAt() { return createdAt; }
+        public List<OrderLine> getLines() { return lines; }
+        public double getTotal() { return total; }
+    }
+
+    private static class InvoiceBuilder {
+        String id;
+        String tableName;
+        LocalDateTime createdAt;
+        List<OrderLine> lines = new ArrayList<>();
+        double total;
+
+        InvoiceBuilder(String id, String tableName, LocalDateTime createdAt) {
+            this.id = id;
+            this.tableName = tableName;
+            this.createdAt = createdAt;
+        }
+
+        Invoice build() { return new Invoice(id, tableName, createdAt, lines, total); }
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+}
